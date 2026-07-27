@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MovieSync Receiver</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #121212;
+            color: #ffffff;
+            font-family: sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            text-align: center;
+        }
+        #status {
+            font-size: 18px;
+            color: #00e676;
+            margin-bottom: 20px;
+            padding: 0 20px;
+        }
+        button {
+            padding: 15px 30px;
+            font-size: 18px;
+            border-radius: 25px;
+            border: none;
+            background: #00e676;
+            color: #000000;
+            font-weight: bold;
+            cursor: pointer;
+            box-shadow: 0 4px 6px rgba(0,230,118,0.3);
+        }
+        button:active {
+            transform: scale(0.95);
+        }
+    </style>
+</head>
+<body>
+<h2>MovieSync Wireless Audio</h2>
+<p id="status">Tap below to join live audio stream</p>
+<button id="btnConnect">Tap to Start Listening</button>
+
+<!-- THE HACK: Invisible Audio Element to keep the OS awake -->
+<audio id="wakelockAudio" loop playsinline>
+    <!-- A tiny 1-millisecond silent WAV file encoded in Base64 -->
+    <source src="data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA" type="audio/wav">
+</audio>
+
+<script>
+    const status = document.getElementById('status');
+    const btnConnect = document.getElementById('btnConnect');
+    const wakelockAudio = document.getElementById('wakelockAudio');
+
+    // Dynamically grabs the Host's IP from the URL (e.g., 192.168.43.1)
+    const hostIp = window.location.hostname;
+
+    let audioCtx;
+    let nextPlayTime = 0;
+    let isIntentionallyClosed = false;
+
+    function connectToHost() {
+        const ws = new WebSocket(`ws://${hostIp}:8887`);
+        ws.binaryType = 'arraybuffer';
+
+        ws.onopen = () => {
+            status.innerText = "🔊 Connected! Streaming Audio...\nYou can now lock your screen.";
+            status.style.color = "#00e676";
+        };
+
+        ws.onclose = (event) => {
+            if (isIntentionallyClosed) return;
+
+            status.innerText = "Connection lost. Reconnecting...";
+            status.style.color = "#ffb300"; // Orange warning
+
+            // AGGRESSIVE RECONNECT: If the OS kills the socket (1006), try again in 1.5s
+            setTimeout(connectToHost, 1500);
+        };
+
+        ws.onerror = (error) => {
+            console.error("WebSocket Error:", error);
+            // Force close to immediately trigger the onclose reconnect loop
+            ws.close();
+        };
+
+        ws.onmessage = (event) => {
+            if (!audioCtx) return;
+
+            // 1. Decode the raw Int16 PCM data from Android
+            const pcmData = new Int16Array(event.data);
+            const float32Data = new Float32Array(pcmData.length);
+            for (let i = 0; i < pcmData.length; i++) {
+                float32Data[i] = pcmData[i] / 32768.0;
+            }
+
+            // 2. Load it into the Web Audio API buffer
+            const audioBuffer = audioCtx.createBuffer(1, float32Data.length, 44100);
+            audioBuffer.getChannelData(0).set(float32Data);
+
+            const source = audioCtx.createBufferSource();
+            source.buffer = audioBuffer;
+            source.connect(audioCtx.destination);
+
+            // 3. LATENCY CONTROL ENGINE (Balanced for 4096-byte chunks)
+            let currentCtxTime = audioCtx.currentTime;
+            let latency = nextPlayTime - currentCtxTime;
+
+            // If latency exceeds 150ms, or we fell behind the audio clock entirely
+            if (latency > 0.15 || nextPlayTime < currentCtxTime) {
+                // Snap the playback forward, leaving a 40ms safety net
+                nextPlayTime = currentCtxTime + 0.04;
+            }
+
+            // 4. Play the chunk and advance the clock
+            source.start(nextPlayTime);
+            nextPlayTime += audioBuffer.duration;
+        };
+    }
+
+    btnConnect.addEventListener('click', () => {
+        // 1. Fire the silent audio loop to trigger a Media Session
+        wakelockAudio.play().catch(e => console.log("Silent audio failed:", e));
+
+        // 2. Register with the OS Media Player to validate the background task
+        if ('mediaSession' in navigator) {
+            navigator.mediaSession.metadata = new MediaMetadata({
+                title: 'MovieSync Live Stream',
+                artist: 'Connected to Host'
+            });
+        }
+
+        // 3. Request Screen Wake Lock as an ultimate fallback for strict devices
+        if ('wakeLock' in navigator) {
+            navigator.wakeLock.request('screen')
+                .then(() => console.log("Screen Wake Lock active."))
+                .catch(err => console.log("Wake Lock failed:", err));
+        }
+
+        // 4. Initialize the real audio engine (requires user interaction to unlock)
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 44100 });
+
+        // 5. Update UI and connect
+        btnConnect.style.display = 'none';
+        status.innerText = "Connecting...";
+        status.style.color = "#ffffff";
+
+        connectToHost();
+    });
+</script>
+</body>
+</html>
