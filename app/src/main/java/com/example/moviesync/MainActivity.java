@@ -1,21 +1,27 @@
 package com.example.moviesync;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.media.projection.MediaProjectionManager;
-import android.net.wifi.WifiManager;
 import android.os.Bundle;
-import android.text.format.Formatter;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.TextView;
+
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+
 import com.google.zxing.BarcodeFormat;
+import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
+
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.util.Collections;
@@ -34,7 +40,10 @@ public class MainActivity extends AppCompatActivity {
                     Intent serviceIntent = new Intent(this, AudioCaptureService.class);
                     serviceIntent.putExtra("RESULT_CODE", result.getResultCode());
                     serviceIntent.putExtra("DATA_INTENT", result.getData());
-                    startForegroundService(serviceIntent);
+
+                    // THE FIX 1: Use ContextCompat to prevent background crashes on API 24/25
+                    ContextCompat.startForegroundService(this, serviceIntent);
+
                     tvServerIp.setText(tvServerIp.getText() + "\nStatus: BROADCASTING LIVE AUDIO");
                 }
             });
@@ -43,6 +52,11 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+
+        // THE FIX 2: Request microphone permission so WebRTC doesn't silently fail
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, 100);
+        }
 
         tvServerIp = findViewById(R.id.tvServerIp);
         ivQrCode = findViewById(R.id.ivQrCode);
@@ -63,7 +77,7 @@ public class MainActivity extends AppCompatActivity {
             webServer = new WebServer(this, 8080);
             webServer.start();
 
-            streamServer = new LocalStreamServer(8887);
+            streamServer = new LocalStreamServer(this, 8887);
             new Thread(() -> streamServer.run()).start();
 
             String ip = getDeviceIpAddress();
@@ -78,23 +92,13 @@ public class MainActivity extends AppCompatActivity {
 
     private String getDeviceIpAddress() {
         try {
-            // Loop through all of the device's network interfaces (Wi-Fi, Hotspot, Cellular)
             List<NetworkInterface> interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
             for (NetworkInterface intf : interfaces) {
-
-                // Ignore offline interfaces and loopbacks
                 if (!intf.isUp() || intf.isLoopback()) continue;
-
-                List<InetAddress> addrs = Collections.list(intf.getInetAddresses());
-                for (InetAddress addr : addrs) {
+                for (InetAddress addr : Collections.list(intf.getInetAddresses())) {
                     if (!addr.isLoopbackAddress()) {
                         String sAddr = addr.getHostAddress();
-
-                        // We only want IPv4 addresses (which contain dots)
                         if (sAddr != null && sAddr.indexOf(':') < 0) {
-
-                            // Android Hotspots usually assign themselves a 192.168.x.x or 10.x.x.x IP.
-                            // If we find one, this is our server IP!
                             if (sAddr.startsWith("192.168.") || sAddr.startsWith("10.")) {
                                 return sAddr;
                             }
@@ -102,8 +106,6 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
             }
-
-            // Fallback: Just return the first valid IPv4 address we found if the above strict check failed
             for (NetworkInterface intf : interfaces) {
                 if (!intf.isUp() || intf.isLoopback()) continue;
                 for (InetAddress addr : Collections.list(intf.getInetAddresses())) {
@@ -121,7 +123,7 @@ public class MainActivity extends AppCompatActivity {
     private void generateQrCode(String text) {
         try {
             QRCodeWriter writer = new QRCodeWriter();
-            var bitMatrix = writer.encode(text, BarcodeFormat.QR_CODE, 512, 512);
+            BitMatrix bitMatrix = writer.encode(text, BarcodeFormat.QR_CODE, 512, 512);
             Bitmap bmp = Bitmap.createBitmap(512, 512, Bitmap.Config.RGB_565);
             for (int x = 0; x < 512; x++) {
                 for (int y = 0; y < 512; y++) {
